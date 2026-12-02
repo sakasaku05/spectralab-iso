@@ -189,9 +189,9 @@
             ondrop="handleMasterDrop(event)" onclick="document.getElementById('masterFileInput').click()"
             class="border-2 border-dashed border-slate-300 hover:border-indigo-500 bg-slate-50/70 hover:bg-indigo-50/40 rounded-2xl p-4 text-center transition cursor-pointer">
             <input id="masterFileInput" type="file" accept="image/*" multiple class="hidden"
-              onchange="handleMasterFiles(this.files)" />
+              onchange="handleMasterFiles(this.files); this.value=''" />
             <div
-              class="w-9 h-9 rounded-xl bg-white border border-slate-200 shadow-xs mx-auto flex items-center justify-center text-indigo-600 mb-2">
+              class="w-9 h-9 rounded-xl bg-white border border-slate-200 shadow-sm mx-auto flex items-center justify-center text-indigo-600 mb-2">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round"
                   d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
@@ -323,6 +323,8 @@
 
     var activeDetailTab = 0;
     var currentResultData = null;
+    var toastTimer = null;
+    var smilesRenderTimer = null;
 
     // =========================================================================
     // BUILT-IN DEMO PRESETS (FURANEOL, KAFEIN, VANILIN)
@@ -472,8 +474,33 @@
     // =========================================================================
     // INITIALIZATION & API KEY MANAGEMENT (LOCALSTORAGE)
     // =========================================================================
+    function getStoredApiKey() {
+      try {
+        return localStorage.getItem(STORAGE_KEY) || '';
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function setStoredApiKey(val) {
+      try {
+        localStorage.setItem(STORAGE_KEY, val);
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function clearStoredApiKey() {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch (e) {
+        // Ignore storage errors in restricted contexts
+      }
+    }
+
     function updateApiKeyUI() {
-      var key = localStorage.getItem(STORAGE_KEY) || '';
+      var key = getStoredApiKey();
       var dot = document.getElementById('apiKeyDot');
       var label = document.getElementById('apiKeyLabel');
       var btn = document.getElementById('apiKeyStatusBtn');
@@ -489,10 +516,12 @@
     }
 
     function openApiKeyModal() {
-      document.getElementById('apiKeyInput').value = localStorage.getItem(STORAGE_KEY) || '';
+      var input = document.getElementById('apiKeyInput');
+      input.value = getStoredApiKey();
       var modal = document.getElementById('apiKeyModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
+      setTimeout(function () { input.focus(); }, 20);
     }
 
     function closeApiKeyModal() {
@@ -507,14 +536,17 @@
         showToast('Masukkan Gemini API Key yang valid terlebih dahulu.', 'error');
         return;
       }
-      localStorage.setItem(STORAGE_KEY, val);
+      if (!setStoredApiKey(val)) {
+        showToast('Browser memblokir penyimpanan localStorage. Aktifkan penyimpanan situs.', 'error');
+        return;
+      }
       updateApiKeyUI();
       closeApiKeyModal();
       showToast('Gemini API Key berhasil disimpan di browser Anda.', 'success');
     }
 
     function removeApiKey() {
-      localStorage.removeItem(STORAGE_KEY);
+      clearStoredApiKey();
       document.getElementById('apiKeyInput').value = '';
       updateApiKeyUI();
       closeApiKeyModal();
@@ -533,9 +565,15 @@
       } else {
         banner.classList.add('bg-indigo-50', 'border-indigo-200', 'text-indigo-800');
       }
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(hideToast, type === 'error' ? 7000 : 4500);
     }
 
     function hideToast() {
+      if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
       document.getElementById('toastBanner').classList.add('hidden');
     }
 
@@ -568,24 +606,38 @@
           '<span class="text-[11px] text-slate-400 truncate">' + slot.hint + '</span>' +
           '</div>' +
           '<span class="text-[11px] font-semibold text-indigo-600 shrink-0">+ Pilih Foto</span>' +
-          '<input type="file" accept="image/*" class="hidden" onchange="handleSingleSlotFile(\'' + slot.id + '\', this.files)" />' +
+          '<input type="file" accept="image/*" class="hidden" onchange="handleSingleSlotFile(\'' + slot.id + '\', this.files); this.value=\'\'" />' +
           '</label>';
       }).join('');
     }
 
+    function isImageFile(file) {
+      return !!(file && ((file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name || '')));
+    }
+
     function readFileToSlot(slotId, file) {
-      if (!file || !file.type.startsWith('image/')) return;
+      if (!isImageFile(file)) {
+        showToast('File "' + (file ? file.name : '') + '" bukan gambar yang didukung (PNG, JPG, WEBP).', 'error');
+        return;
+      }
       var reader = new FileReader();
       reader.onload = function (e) {
         var dataUrl = e.target.result;
-        var base64Data = dataUrl.split(',')[1];
+        var base64Data = typeof dataUrl === 'string' && dataUrl.indexOf(',') !== -1 ? dataUrl.split(',')[1] : '';
+        if (!base64Data) {
+          showToast('Gagal membaca data gambar "' + file.name + '".', 'error');
+          return;
+        }
         uploadedSpectra[slotId] = {
           fileName: file.name,
-          mimeType: file.type,
+          mimeType: file.type || 'image/png',
           base64Data: base64Data,
           dataUrl: dataUrl
         };
         renderUploadSlots();
+      };
+      reader.onerror = function () {
+        showToast('Gagal membaca file gambar "' + file.name + '".', 'error');
       };
       reader.readAsDataURL(file);
     }
@@ -596,25 +648,56 @@
       }
     }
 
+    function detectSlotFromFilename(fileName) {
+      var lower = (fileName || '').toLowerCase();
+      if (lower.indexOf('ir') !== -1 || lower.indexOf('ftir') !== -1) return 'ir';
+      if (lower.indexOf('ms') !== -1 || lower.indexOf('mass') !== -1) return 'ms';
+      if (lower.indexOf('13c') !== -1 || lower.indexOf('cnmr') !== -1) return 'cnmr';
+      if (lower.indexOf('1h') !== -1 || lower.indexOf('hnmr') !== -1 || lower.indexOf('nmr') !== -1) return 'hnmr';
+      if (lower.indexOf('uv') !== -1) return 'uv';
+      return null;
+    }
+
     function handleMasterFiles(files) {
       if (!files || !files.length) return;
-      var emptySlots = SPECTRUM_SLOTS.map(function (s) { return s.id; }).filter(function (id) { return !uploadedSpectra[id]; });
-      var slotOrder = emptySlots.concat(SPECTRUM_SLOTS.map(function (s) { return s.id; }));
-      for (var i = 0; i < Math.min(files.length, 5); i++) {
-        var file = files[i];
-        var lower = file.name.toLowerCase();
-        var targetSlot = null;
-        if (lower.indexOf('ir') !== -1 || lower.indexOf('ftir') !== -1) targetSlot = 'ir';
-        else if (lower.indexOf('ms') !== -1 || lower.indexOf('mass') !== -1) targetSlot = 'ms';
-        else if (lower.indexOf('13c') !== -1 || lower.indexOf('cnmr') !== -1) targetSlot = 'cnmr';
-        else if (lower.indexOf('1h') !== -1 || lower.indexOf('hnmr') !== -1 || lower.indexOf('nmr') !== -1) targetSlot = 'hnmr';
-        else if (lower.indexOf('uv') !== -1) targetSlot = 'uv';
+      var validFiles = Array.prototype.slice.call(files).filter(function (file) {
+        if (isImageFile(file)) return true;
+        showToast('File "' + file.name + '" dilewati karena bukan gambar.', 'error');
+        return false;
+      }).slice(0, SPECTRUM_SLOTS.length);
 
-        if (!targetSlot || uploadedSpectra[targetSlot]) {
-          targetSlot = slotOrder[i] || SPECTRUM_SLOTS[i].id;
+      if (!validFiles.length) return;
+
+      // Track slots synchronously so async FileReader callbacks never collide
+      var reserved = {};
+      SPECTRUM_SLOTS.forEach(function (s) {
+        if (uploadedSpectra[s.id]) reserved[s.id] = true;
+      });
+
+      var assignments = new Array(validFiles.length);
+      var unassigned = [];
+
+      // First pass: assign files whose filenames match an available slot
+      validFiles.forEach(function (file, idx) {
+        var detected = detectSlotFromFilename(file.name);
+        if (detected && !reserved[detected]) {
+          reserved[detected] = true;
+          assignments[idx] = detected;
+        } else {
+          unassigned.push(idx);
         }
-        readFileToSlot(targetSlot, file);
-      }
+      });
+
+      // Second pass: place remaining files into remaining empty slots (or overwrite in order if full)
+      var remainingSlots = SPECTRUM_SLOTS.map(function (s) { return s.id; }).filter(function (id) { return !reserved[id]; });
+      var fallbackOrder = remainingSlots.concat(SPECTRUM_SLOTS.map(function (s) { return s.id; }));
+      unassigned.forEach(function (fileIdx, pos) {
+        assignments[fileIdx] = fallbackOrder[pos] || SPECTRUM_SLOTS[fileIdx % SPECTRUM_SLOTS.length].id;
+      });
+
+      validFiles.forEach(function (file, idx) {
+        readFileToSlot(assignments[idx], file);
+      });
     }
 
     function handleDragOver(e) {
@@ -650,7 +733,7 @@
     // GEMINI REST API CALL (CLIENT-SIDE)
     // =========================================================================
     async function analyzeWithGemini() {
-      var apiKey = (localStorage.getItem(STORAGE_KEY) || '').trim();
+      var apiKey = getStoredApiKey().trim();
       if (!apiKey) {
         openApiKeyModal();
         showToast('Silakan masukkan Gemini API Key Anda terlebih dahulu untuk menganalisis foto spektra.', 'error');
@@ -669,6 +752,9 @@
       btn.classList.add('opacity-75');
       btnText.textContent = 'Menganalisis Spektra dengan Gemini AI...';
       hideToast();
+
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timeoutId = controller ? setTimeout(function () { controller.abort(); }, 90000) : null;
 
       try {
         var candidates = document.getElementById('candidateListInput').value.trim();
@@ -711,7 +797,7 @@
         });
 
         var endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=' + encodeURIComponent(apiKey);
-        var response = await fetch(endpoint, {
+        var fetchOptions = {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -721,28 +807,56 @@
               responseMimeType: 'application/json'
             }
           })
-        });
+        };
+        if (controller) fetchOptions.signal = controller.signal;
 
-        var payload = await response.json();
+        var response = await fetch(endpoint, fetchOptions);
+        var rawBody = await response.text();
+        var payload = null;
+        if (rawBody) {
+          try {
+            payload = JSON.parse(rawBody);
+          } catch (_) {
+            payload = null;
+          }
+        }
+
         if (!response.ok) {
           var errMsg = (payload && payload.error && payload.error.message) ? payload.error.message : ('HTTP Error ' + response.status);
           throw new Error(errMsg);
         }
 
-        var rawText = payload.candidates && payload.candidates[0] && payload.candidates[0].content && payload.candidates[0].content.parts
-          ? payload.candidates[0].content.parts.map(function (p) { return p.text || ''; }).join('')
+        if (!payload || !Array.isArray(payload.candidates) || payload.candidates.length === 0) {
+          var blockReason = payload && payload.promptFeedback && payload.promptFeedback.blockReason;
+          throw new Error(blockReason ? ('Permintaan diblokir: ' + blockReason) : 'Respons API kosong.');
+        }
+
+        var firstCandidate = payload.candidates[0];
+        var rawText = (firstCandidate.content && Array.isArray(firstCandidate.content.parts))
+          ? firstCandidate.content.parts.map(function (p) { return p.text || ''; }).join('')
           : '';
 
-        var cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        var cleanedJson = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+        if (!cleanedJson) {
+          throw new Error('Model tidak mengembalikan data JSON.');
+        }
+
         var parsedResult = JSON.parse(cleanedJson);
+        if (!parsedResult || typeof parsedResult !== 'object' || Array.isArray(parsedResult)) {
+          throw new Error('Format JSON hasil analisis tidak valid.');
+        }
 
         activeDetailTab = 0;
         renderElucidationResults(parsedResult, false);
         showToast('Analisis spektra selesai! Hasil identifikasi ditampilkan di panel kanan.', 'success');
       } catch (err) {
         console.error(err);
-        showToast('Gagal menganalisis spektra: ' + err.message, 'error');
+        var message = (err && err.name === 'AbortError')
+          ? 'Waktu permintaan habis (timeout 90 detik). Silakan coba lagi.'
+          : (err && err.message ? err.message : 'Terjadi kesalahan tidak dikenal.');
+        showToast('Gagal menganalisis spektra: ' + message, 'error');
       } finally {
+        if (timeoutId) clearTimeout(timeoutId);
         btn.disabled = false;
         btn.classList.remove('opacity-75');
         btnText.textContent = 'Identifikasi Senyawa Sekarang';
@@ -772,6 +886,9 @@
       }
 
       try {
+        var ctx = canvas.getContext && canvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+
         var drawer = new SmilesDrawer.SmiDrawer({
           width: 320,
           height: 220,
@@ -794,10 +911,42 @@
       }
     }
 
+    function renderTabsButtonsHtml(spectraList) {
+      return spectraList.map(function (sp, idx) {
+        var isAct = idx === activeDetailTab;
+        return '' +
+          '<button onclick="switchDetailTab(' + idx + ')" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ' +
+          (isAct ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200') + '">' +
+          escapeHtml(sp.instrumen) +
+          '</button>';
+      }).join('');
+    }
+
+    function renderActiveSpectrumCardHtml(activeSpec) {
+      if (!activeSpec) return '';
+      return '' +
+        '<div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+        '<span class="text-xs font-extrabold text-slate-900">' + escapeHtml(activeSpec.instrumen) + '</span>' +
+        '<span class="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-bold bg-indigo-100 text-indigo-800">' + escapeHtml(activeSpec.puncak_kunci) + '</span>' +
+        '</div>' +
+        '<p class="text-xs text-slate-700 leading-relaxed">' + escapeHtml(activeSpec.interpretasi) + '</p>' +
+        '</div>';
+    }
+
     function switchDetailTab(idx) {
+      if (!currentResultData) return;
+      var spectraList = Array.isArray(currentResultData.analisis_per_spektrum) ? currentResultData.analisis_per_spektrum : [];
+      if (idx < 0 || idx >= spectraList.length) return;
       activeDetailTab = idx;
-      if (currentResultData) {
-        renderElucidationResults(currentResultData, currentResultData.__isDemo);
+
+      var tabsEl = document.getElementById('detailTabButtons');
+      var cardEl = document.getElementById('activeSpectrumCard');
+      if (tabsEl && cardEl) {
+        tabsEl.innerHTML = renderTabsButtonsHtml(spectraList);
+        cardEl.innerHTML = renderActiveSpectrumCardHtml(spectraList[activeDetailTab]);
+      } else {
+        renderElucidationResults(currentResultData, false);
       }
     }
 
@@ -815,15 +964,17 @@
     // RENDER RIGHT PANEL: COMPREHENSIVE EDUCATIONAL OUTPUT
     // =========================================================================
     function renderElucidationResults(data, isDemo) {
-      data.__isDemo = !!isDemo;
+      if (!data || typeof data !== 'object') return;
       currentResultData = data;
       var panel = document.getElementById('resultsPanel');
 
       var spectraList = Array.isArray(data.analisis_per_spektrum) ? data.analisis_per_spektrum : [];
       if (activeDetailTab >= spectraList.length) activeDetailTab = 0;
       var activeSpec = spectraList[activeDetailTab] || null;
+      var groupsList = Array.isArray(data.daftar_gugus_fungsi) ? data.daftar_gugus_fungsi : [];
+      var msList = Array.isArray(data.jalur_fragmentasi_ms) ? data.jalur_fragmentasi_ms : [];
 
-      var groupsHtml = (Array.isArray(data.daftar_gugus_fungsi) ? data.daftar_gugus_fungsi : []).map(function (g, idx) {
+      var groupsHtml = groupsList.map(function (g, idx) {
         return '' +
           '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200/90 flex items-start gap-2.5">' +
           '<span class="w-5 h-5 rounded-md bg-indigo-600 text-white font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">' + (idx + 1) + '</span>' +
@@ -834,20 +985,13 @@
           '</div>';
       }).join('');
 
-      var tabsButtonsHtml = spectraList.map(function (sp, idx) {
-        var isAct = idx === activeDetailTab;
-        return '' +
-          '<button onclick="switchDetailTab(' + idx + ')" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ' +
-          (isAct ? 'bg-slate-900 text-white shadow-xs' : 'bg-slate-100 text-slate-600 hover:bg-slate-200') + '">' +
-          escapeHtml(sp.instrumen) +
-          '</button>';
-      }).join('');
+      var tabsButtonsHtml = renderTabsButtonsHtml(spectraList);
 
-      var msPathwayHtml = (Array.isArray(data.jalur_fragmentasi_ms) && data.jalur_fragmentasi_ms.length > 0)
+      var msPathwayHtml = msList.length > 0
         ? '<div class="pt-3 border-t border-slate-100">' +
         '<div class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Jalur Fragmentasi Spektrum Massa (MS)</div>' +
         '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">' +
-        data.jalur_fragmentasi_ms.map(function (frag) {
+        msList.map(function (frag) {
           return '' +
             '<div class="p-2.5 rounded-xl bg-rose-50/70 border border-rose-200/80">' +
             '<div class="font-mono text-xs font-extrabold text-rose-700">' + escapeHtml(frag.mz) + '</div>' +
@@ -868,31 +1012,31 @@
         '</span>' +
         '<span class="text-xs font-mono font-semibold text-slate-500">Keyakinan: ' + escapeHtml(data.skor_keyakinan || 'Tinggi') + '</span>' +
         '</div>' +
-        '<span class="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-slate-900 text-amber-300">DBE = ' + escapeHtml(data.dbe) + '</span>' +
+        '<span class="px-2.5 py-1 rounded-lg text-xs font-mono font-bold bg-slate-900 text-amber-300">DBE = ' + escapeHtml(data.dbe !== undefined && data.dbe !== null ? data.dbe : '-') + '</span>' +
         '</div>' +
 
         '<div class="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">' +
         '<div class="md:col-span-7 space-y-2.5">' +
         '<div>' +
         '<div class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Senyawa Teridentifikasi</div>' +
-        '<h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">' + escapeHtml(data.nama_umum) + '</h2>' +
-        '<p class="text-xs font-medium text-slate-500 mt-0.5">IUPAC: <strong class="text-slate-700">' + escapeHtml(data.nama_iupac) + '</strong></p>' +
+        '<h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">' + escapeHtml(data.nama_umum || '-') + '</h2>' +
+        '<p class="text-xs font-medium text-slate-500 mt-0.5">IUPAC: <strong class="text-slate-700">' + escapeHtml(data.nama_iupac || '-') + '</strong></p>' +
         '</div>' +
 
         '<div class="grid grid-cols-2 gap-2 pt-1">' +
         '<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">' +
         '<div class="text-[10px] font-bold uppercase text-slate-400">Rumus Molekul</div>' +
-        '<div class="font-mono text-sm font-extrabold text-slate-900 mt-0.5">' + escapeHtml(data.rumus_molekul) + '</div>' +
+        '<div class="font-mono text-sm font-extrabold text-slate-900 mt-0.5">' + escapeHtml(data.rumus_molekul || '-') + '</div>' +
         '</div>' +
         '<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">' +
         '<div class="text-[10px] font-bold uppercase text-slate-400">Berat Molekul</div>' +
-        '<div class="font-mono text-xs font-extrabold text-slate-900 mt-1">' + escapeHtml(data.berat_molekul) + '</div>' +
+        '<div class="font-mono text-xs font-extrabold text-slate-900 mt-1">' + escapeHtml(data.berat_molekul || '-') + '</div>' +
         '</div>' +
         '</div>' +
 
         '<div class="p-3 rounded-xl bg-slate-900 text-slate-100 text-xs leading-relaxed">' +
         '<span class="font-mono font-bold text-amber-400 block mb-0.5">Analisis Ketidakjenuhan (DBE):</span>' +
-        escapeHtml(data.ringkasan_dbe) +
+        escapeHtml(data.ringkasan_dbe || '-') +
         '</div>' +
         '</div>' +
 
@@ -913,7 +1057,7 @@
         '<div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 print-card anim-card">' +
         '<div class="flex items-center justify-between mb-3">' +
         '<h3 class="text-sm font-extrabold text-slate-900">Gugus Fungsi &amp; Fragmen Struktural Teridentifikasi</h3>' +
-        '<span class="text-[11px] font-mono text-slate-500">' + (data.daftar_gugus_fungsi ? data.daftar_gugus_fungsi.length : 0) + ' Gugus</span>' +
+        '<span class="text-[11px] font-mono text-slate-500">' + groupsList.length + ' Gugus</span>' +
         '</div>' +
         '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">' + groupsHtml + '</div>' +
         '</div>' +
@@ -925,18 +1069,10 @@
         '<span class="text-[10px] font-bold uppercase tracking-wider text-indigo-600">Pembahasan Edukatif Per Instrumen</span>' +
         '<h3 class="text-sm font-extrabold text-slate-900">Interpretasi Puncak Kunci &amp; Pola Fragmentasi</h3>' +
         '</div>' +
-        '<div class="flex flex-wrap gap-1.5 no-print">' + tabsButtonsHtml + '</div>' +
+        '<div id="detailTabButtons" class="flex flex-wrap gap-1.5 no-print">' + tabsButtonsHtml + '</div>' +
         '</div>' +
 
-        (activeSpec ? (
-          '<div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">' +
-          '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<span class="text-xs font-extrabold text-slate-900">' + escapeHtml(activeSpec.instrumen) + '</span>' +
-          '<span class="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-bold bg-indigo-100 text-indigo-800">' + escapeHtml(activeSpec.puncak_kunci) + '</span>' +
-          '</div>' +
-          '<p class="text-xs text-slate-700 leading-relaxed">' + escapeHtml(activeSpec.interpretasi) + '</p>' +
-          '</div>'
-        ) : '') +
+        '<div id="activeSpectrumCard">' + renderActiveSpectrumCardHtml(activeSpec) + '</div>' +
 
         '<!-- Print-only full list of all spectra analyses -->' +
         '<div class="hidden print:block space-y-2">' +
@@ -953,7 +1089,7 @@
         '<div>' +
         '<span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Pertanggungjawaban Ilmiah</span>' +
         '<h3 class="text-sm font-extrabold text-slate-900">Kesimpulan Komprehensif Elusidasi Struktur</h3>' +
-        '<p class="text-xs text-slate-700 leading-relaxed mt-1.5">' + escapeHtml(data.kesimpulan_komprehensif) + '</p>' +
+        '<p class="text-xs text-slate-700 leading-relaxed mt-1.5">' + escapeHtml(data.kesimpulan_komprehensif || '-') + '</p>' +
         '</div>' +
 
         '<div class="rounded-xl bg-amber-50 border border-amber-300 p-4">' +
@@ -961,12 +1097,13 @@
         '<span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-500 text-white">Versi Super Sederhana</span>' +
         '<span class="text-xs font-extrabold text-slate-900">Inti Jawaban dalam 30 Detik</span>' +
         '</div>' +
-        '<p class="text-xs text-slate-800 leading-relaxed">' + escapeHtml(data.versi_super_sederhana) + '</p>' +
+        '<p class="text-xs text-slate-800 leading-relaxed">' + escapeHtml(data.versi_super_sederhana || '-') + '</p>' +
         '</div>' +
         '</div>';
 
       // Render 2D chemical structure from SMILES
-      setTimeout(function () {
+      if (smilesRenderTimer) clearTimeout(smilesRenderTimer);
+      smilesRenderTimer = setTimeout(function () {
         renderSmilesCanvas(data.smiles);
       }, 30);
     }
@@ -976,6 +1113,16 @@
       updateApiKeyUI();
       renderUploadSlots();
       renderElucidationResults(DEMO_PRESETS.furaneol, true);
+
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') closeApiKeyModal();
+      });
+      var apiKeyInput = document.getElementById('apiKeyInput');
+      if (apiKeyInput) {
+        apiKeyInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') saveApiKey();
+        });
+      }
     });
   </script>
 </body>
